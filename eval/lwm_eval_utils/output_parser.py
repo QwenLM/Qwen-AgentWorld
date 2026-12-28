@@ -2,6 +2,7 @@
 Output parsing utilities for AgentWorldBench evaluation.
 """
 
+from collections import deque
 import re
 from typing import Dict, Any, List, Tuple, Optional
 
@@ -36,73 +37,29 @@ def _remove_thinking_tags(text: str, response_tag: str) -> str:
     if not text:
         return text
     
-    # Find all <think> and </think> tags
-    tags = []
-    # Find opening tags
-    for m in re.finditer(r"<think>", text, re.IGNORECASE):
-        tags.append((m.start(), "open"))
-    # Find closing tags
-    for m in re.finditer(r"</think>", text, re.IGNORECASE):
-        tags.append((m.start(), "close"))
-    
-    if not tags:
-        return text
-    
-    # Sort by position
-    tags.sort(key=lambda x: x[0])
-    
-    # Build list of ranges to remove
+    # Pair each close with the earliest unused opening, as in the original
+    # parser. Ranges for nested blocks overlap and are merged below.
+    openings = deque()
     ranges_to_remove = []
-    used_indices = set()
-    
-    # First pass: match opening tags with corresponding closing tags
-    for i, (pos, tag_type) in enumerate(tags):
-        if i in used_indices:
-            continue
-        if tag_type == "open":
-            # Find the next closing tag
-            for j in range(i + 1, len(tags)):
-                if j in used_indices:
-                    continue
-                j_pos, j_type = tags[j]
-                if j_type == "close":
-                    # Found matching pair
-                    close_tag_len = len("</think>")
-                    ranges_to_remove.append((pos, j_pos + close_tag_len))
-                    used_indices.add(i)
-                    used_indices.add(j)
-                    break
-    
-    # Second pass: handle orphaned closing tags (left unclosed)
-    # Remove everything from start to end of orphaned closing tag
-    for i, (pos, tag_type) in enumerate(tags):
-        if i in used_indices:
-            continue
-        if tag_type == "close":
-            close_tag_len = len("</think>")
-            ranges_to_remove.append((0, pos + close_tag_len))
-            used_indices.add(i)
-    
-    # Third pass: handle orphaned opening tags (right unclosed)
-    for i, (pos, tag_type) in enumerate(tags):
-        if i in used_indices:
-            continue
-        if tag_type == "open":
-            # For right unclosed, we need to be careful not to remove the actual response
-            # if it comes after this tag.
-            # Strategy: Look for response_tag AFTER this unclosed thinking tag.
-            end_pos = len(text)
-            if response_tag:
-                # Find first occurrence of response_tag AFTER the unclosed think tag
-                response_pattern = rf"<{re.escape(response_tag)}>"
-                response_match = re.search(response_pattern, text[pos:], re.IGNORECASE)
-                if response_match:
-                    # Found a response tag, stop removal there
-                    end_pos = pos + response_match.start()
-            
-            ranges_to_remove.append((pos, end_pos))
-            used_indices.add(i)
-    
+    for tag in re.finditer(r"<(/?)think>", text, re.IGNORECASE):
+        if tag.group(1):
+            start = openings.popleft() if openings else 0
+            ranges_to_remove.append((start, tag.end()))
+        else:
+            openings.append(tag.start())
+
+    # Unclosed blocks end at the next response. Openings before that same
+    # boundary produce overlapping ranges, so search for it only once.
+    if openings:
+        response = re.compile(rf"<{re.escape(response_tag)}>", re.IGNORECASE) if response_tag else None
+        end = 0
+        for start in openings:
+            if start < end:
+                continue
+            match = response.search(text, start) if response else None
+            end = match.start() if match else len(text)
+            ranges_to_remove.append((start, end))
+
     # Merge overlapping ranges and sort
     if not ranges_to_remove:
         return text
