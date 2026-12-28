@@ -66,16 +66,18 @@ def parse_judge_output(raw_output: str, response_tag: str) -> Dict[str, Any]:
             logger.debug(f"Raw output (first 500 chars): {raw_output[:500] if raw_output else ''}")
             return _get_error_result("No JSON object found", raw_output)
 
-        # Repair and parse JSON
-        json_str = _repair_json(json_str)
+        # Syntax-like text inside a valid explanation must not be rewritten.
         try:
             result = json.loads(json_str)
-        except json.JSONDecodeError as e:
-            repaired = _extract_scores_only(json_str)
-            if repaired:
+        except json.JSONDecodeError:
+            json_str = _repair_json(json_str)
+            try:
+                result = json.loads(json_str)
+            except json.JSONDecodeError:
+                repaired = _extract_scores_only(json_str)
+                if not repaired:
+                    raise
                 result = json.loads(repaired)
-            else:
-                raise e
 
         # Extract and validate scores
         scores = _extract_scores(result)
