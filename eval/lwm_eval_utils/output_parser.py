@@ -196,6 +196,7 @@ def clean_response_marker(text: str, subtask: str) -> str:
         Cleaned text with marker removed
     """
     marker = TASK_CONFIGS.get(subtask, {}).get("response_marker", "")
+    text = text.strip()
     if marker and text.startswith(marker):
         return text[len(marker):].strip()
-    return text.replace(marker, "").strip() if marker else text.strip()
+    return text
